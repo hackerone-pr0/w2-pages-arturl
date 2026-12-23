@@ -1,0 +1,21 @@
+name: w2-art
+on:
+  workflow_dispatch:
+    inputs:
+      marker:
+        description: marker text placed in the Pages artifact
+        required: true
+permissions:
+  contents: read
+jobs:
+  art:
+    runs-on: ubuntu-latest
+    steps:
+      - name: site
+        env:
+          MARKER: ${{ inputs.marker }}
+        run: |
+          mkdir -p _site
+          printf '<h1>%s</h1>\n' "$MARKER" > _site/index.html
+          printf '%s\n' "$MARKER" > _site/marker.txt
+      - uses: actions/upload-pages-artifact@v3
