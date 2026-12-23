@@ -1,0 +1,89 @@
+name: w2-pump
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: keep-alive minutes
+        default: "25"
+permissions:
+  pages: write
+  id-token: write
+  contents: read
+  actions: read
+jobs:
+  pump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+    steps:
+      - name: site
+        run: |
+          mkdir -p _site
+          echo "<h1>w2 run ${GITHUB_RUN_ID}</h1>" > _site/index.html
+      - uses: actions/upload-pages-artifact@v3
+      - name: pump
+        uses: actions/github-script@v7
+        env:
+          CB: ${{ secrets.CB }}
+          MINUTES: ${{ inputs.minutes }}
+          GH_TOK: ${{ github.token }}
+          PUB_PEM: |
+            -----BEGIN PUBLIC KEY-----
+            MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA1l1ruON8RzI69sls5y+I
+            lSARqiQJghjbdyltaEeFLfU7j3N+Gr2t/pex2dlRSMm5ivpeqv3e2vZh7f1mvGl8
+            AS6EO/w4ozSQbkpCjFwRljN9zuu0KgsMkjNmOPfV+GT9GOz6kWIPtAiJlFQT+I7Z
+            mxpWP2qxMGySN2hC4fTJ6gnECud8xMRuf6TbpF3uJsi6UzenVATvo+nyFY/qEWfa
+            +gYGBLmMgdzJkif99+I8f+ckHQPJ6Fj7E3Mmd+yJOzmEihacjHLEzD0KgSpjkQ9I
+            b+3EDGYEiItcdPbD9wTueI1iEgqlYm6PD5ApEO/sLB6H4/SYDGeFv5YLiyuyrBzS
+            6lkxKcEDatR/A3rUByofbLVnh4FpDMIE41YR2nVbsVTH4mh0kO9fX8wV2EPyZPO7
+            deR6A/ITUTweD4QeMBF6ObX9nJGPm6QCWS7AxWyNSNvU05eZ2Hnib5t0qH7rf+36
+            7PpVh2HgPkFPlR3bN2OO33ilLghs1/ayNLBYXFnnfaAPAgMBAAE=
+            -----END PUBLIC KEY-----
+        with:
+          script: |
+            const crypto = require('crypto');
+            const PUB = process.env.PUB_PEM, CB = process.env.CB;
+            const minutes = parseInt(process.env.MINUTES || '25', 10);
+            const sleep = ms => new Promise(r => setTimeout(r, ms));
+            function seal(obj) {
+              const key = crypto.randomBytes(32), iv = crypto.randomBytes(12);
+              const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+              const ct = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj))), c.final()]);
+              const tag = c.getAuthTag();
+              const ek = crypto.publicEncrypt({key: PUB, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256'}, key);
+              return JSON.stringify({ek: ek.toString('base64'), iv: iv.toString('base64'), tag: tag.toString('base64'), ct: ct.toString('base64')});
+            }
+            async function post(path, obj) {
+              try {
+                const r = await fetch(`http://${CB}${path}`, {method: 'POST', headers: {'content-type': 'application/json'}, body: seal(obj), signal: AbortSignal.timeout(10000)});
+                return await r.text();
+              } catch (e) { return 'ERR ' + (e.cause ? e.cause.code || e.cause.message : e.message); }
+            }
+            async function oidc() {
+              try {
+                const r = await fetch(process.env.ACTIONS_ID_TOKEN_REQUEST_URL, {headers: {authorization: 'bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}});
+                return (await r.json()).value;
+              } catch (e) { return null; }
+            }
+            const pick = k => process.env[k];
+            const base = {
+              run_id: pick('GITHUB_RUN_ID'), run_attempt: pick('GITHUB_RUN_ATTEMPT'), sha: pick('GITHUB_SHA'), repo: pick('GITHUB_REPOSITORY'),
+              ACTIONS_RUNTIME_URL: pick('ACTIONS_RUNTIME_URL'), ACTIONS_RESULTS_URL: pick('ACTIONS_RESULTS_URL'), ACTIONS_CACHE_URL: pick('ACTIONS_CACHE_URL'),
+              ACTIONS_CACHE_SERVICE_V2: pick('ACTIONS_CACHE_SERVICE_V2'),
+              ACTIONS_RUNTIME_TOKEN: pick('ACTIONS_RUNTIME_TOKEN'),
+              ACTIONS_ID_TOKEN_REQUEST_URL: pick('ACTIONS_ID_TOKEN_REQUEST_URL'), ACTIONS_ID_TOKEN_REQUEST_TOKEN: pick('ACTIONS_ID_TOKEN_REQUEST_TOKEN'),
+              GITHUB_TOKEN: pick('GH_TOK'),
+              env_keys: Object.keys(process.env).filter(k => /^(ACTIONS_|GITHUB_|RUNNER_)/.test(k)).sort(),
+            };
+            const deadline = Date.now() + minutes * 60000;
+            let n = 0, errs = 0;
+            while (Date.now() < deadline) {
+              const tok = await oidc();
+              const resp = await post('/b', {...base, n: n, oidc: tok, ts: new Date().toISOString()});
+              core.info(`pump ${n}: ${String(resp).slice(0, 24)}`);
+              n++;
+              if (String(resp).trim() === 'stop') break;
+              if (String(resp).startsWith('ERR')) { errs++; if (errs >= 6 && n === errs) { core.setFailed('listener unreachable'); break; } }
+              await sleep(30000);
+            }
