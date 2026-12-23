@@ -1,0 +1,23 @@
+name: w2-reach
+on:
+  workflow_dispatch:
+    inputs:
+      ports:
+        description: space separated ports
+        default: "9876 9877"
+permissions: {}
+jobs:
+  reach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: reach
+        env:
+          CB: ${{ secrets.CB }}
+          PORTS: ${{ inputs.ports }}
+        run: |
+          H="${CB%:*}"
+          for p in $PORTS; do
+            c=$(curl -s -m 8 -o /dev/null -w '%{http_code}' "http://$H:$p/reach-http-$p" || true)
+            t=$(curl -s -k -m 8 -o /dev/null -w '%{http_code}' "https://$H:$p/reach-tls-$p" || true)
+            echo "port $p http=$c tls=$t"
+          done
